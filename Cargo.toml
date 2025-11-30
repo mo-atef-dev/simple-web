@@ -7,8 +7,11 @@ edition = "2024"
 log = "0.4"
 env_logger = "0.11.8"
 [dependencies.windows]
-version = ">=0.59, <=0.62"
+version = "0.62.2"
 features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_Threading",
 ]

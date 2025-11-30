@@ -8,6 +8,7 @@ use std::{
 };
 
 pub mod formats;
+pub mod async_io;
 pub use formats::http::{HttpHeader, HttpRequest, HttpResponse};
 
 pub struct HttpServer {
