@@ -100,7 +100,7 @@ impl Executor {
 
     pub fn spawn_task(&mut self, future: impl Future<Output = ()> + 'static) {
         let id = match self.tasks.last_key_value() {
-            Some((i, _)) => *i,
+            Some((i, _)) => *i + 1,
             None => 0,
         };
         let mut task = Task {
@@ -109,7 +109,10 @@ impl Executor {
         };
         match Executor::run_task(self.ready_tasks.clone(), &mut task) {
             Poll::Pending => {
-                self.tasks.insert(task.id, task);
+                match self.tasks.insert(task.id, task) {
+                    Some(_) => panic!("Task id already exists!"),
+                    None => (),
+                }
             },
             Poll::Ready(_) => ()
         }
