@@ -94,9 +94,9 @@ pub mod timer {
 
 pub mod network {
     use std::{io::{self, ErrorKind}, net::SocketAddrV4, os::raw::c_void, task::Poll};
-    use windows::Win32::{Foundation::{CloseHandle, HANDLE}, Networking::WinSock::{AF_INET, FD_ACCEPT, FIONBIO, IN_ADDR, IPPROTO_TCP, SOCK_STREAM, SOCKADDR, SOCKADDR_IN, SOCKET, WSACreateEvent, WSADATA, WSAEVENT, WSAEWOULDBLOCK, WSAEventSelect, WSAGetLastError, WSAStartup, accept, bind, ioctlsocket, listen, socket}};
+    use windows::Win32::{Foundation::{CloseHandle, HANDLE}, Networking::WinSock::{AF_INET, FD_ACCEPT, FD_READ, FIONBIO, IN_ADDR, IPPROTO_TCP, SEND_RECV_FLAGS, SOCK_STREAM, SOCKADDR, SOCKADDR_IN, SOCKET, WSACreateEvent, WSADATA, WSAEVENT, WSAEWOULDBLOCK, WSAEventSelect, WSAGetLastError, WSAStartup, accept, bind, closesocket, ioctlsocket, listen, recv, socket}};
 
-    use futures::{Stream};
+    use futures::{AsyncRead, AsyncWrite, Stream};
 
     use crate::async_io::{Event, event_loop, services::windows_utils};
 
@@ -149,6 +149,69 @@ pub mod network {
 
     pub struct TcpStream {
         socket: SOCKET,
+        wsa_read_event: WSAEVENT,
+    }
+
+    impl TcpStream {
+        pub fn new(socket: SOCKET) -> TcpStream {
+            TcpStream { socket, wsa_read_event: unsafe { WSACreateEvent().expect("Failed to create WSA event handle") } }
+        }
+    }
+
+    impl AsyncRead for TcpStream {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut [u8],
+        ) -> Poll<io::Result<usize>> {
+            match unsafe { recv(self.socket, buf, SEND_RECV_FLAGS(0)) } {
+                n if n >= 0 => {
+                    Poll::Ready(Ok(n as usize))
+                },
+                _ => {
+                    match unsafe {WSAGetLastError()}.0 {
+                        e if e == WSAEWOULDBLOCK.0 => {
+                            if unsafe { WSAEventSelect(self.socket, Some(self.wsa_read_event), FD_READ as i32) } != 0 {
+                                return Poll::Ready(Err(io::Error::from_raw_os_error(unsafe {WSAGetLastError()}.0)));
+                            }
+
+                            let waker = cx.waker();
+                            event_loop::push(Event::new(HANDLE(self.wsa_read_event.0 as *mut c_void), waker.clone()));
+                            Poll::Pending
+                        },
+                        e => Poll::Ready(Err(io::Error::from_raw_os_error(e))),
+                    }
+                }
+            }
+        }
+    }
+
+    impl AsyncWrite for TcpStream {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            todo!()
+        }
+    
+        fn poll_flush(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+            todo!()
+        }
+    
+        fn poll_close(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+            todo!()
+        }
+    }
+
+    impl Drop for TcpStream {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(HANDLE(self.wsa_read_event.0 as *mut c_void)).expect("Failed to close socket read event handle"); }
+            match unsafe { closesocket(self.socket) } {
+                0 => (),
+                _ => panic!("Failed to close the socket of the stream"),
+            }
+        }
     }
 
     pub struct Incoming<'a> {
@@ -213,9 +276,7 @@ pub mod network {
         fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
             match unsafe { accept(self.socket, None, None) } {
                 Ok(s) => {
-                    Poll::Ready(Ok(TcpStream {
-                        socket: s,
-                    }))
+                    Poll::Ready(Ok(TcpStream::new(s)))
                 },
                 Err(error) => {
                     match windows_utils::error::from_hresult(error.code().0) {
