@@ -9,7 +9,7 @@ use windows::Win32::{
     Networking::WinSock::{
         AF_INET, FD_ACCEPT, FD_READ, FIONBIO, IN_ADDR, IPPROTO_TCP, SEND_RECV_FLAGS, SOCK_STREAM,
         SOCKADDR, SOCKADDR_IN, SOCKET, WSACreateEvent, WSADATA, WSAEVENT, WSAEWOULDBLOCK,
-        WSAEventSelect, WSAGetLastError, WSAStartup, accept, bind, closesocket, ioctlsocket,
+        WSAEventSelect, WSAStartup, accept, bind, closesocket, ioctlsocket,
         listen, recv, socket,
     },
 };
@@ -27,8 +27,8 @@ impl TcpListner {
         unsafe {
             let mut wsdata = WSADATA::default();
             match WSAStartup((2 << 8) | 2, &mut wsdata as *mut WSADATA) {
-                e if e != 0 => panic!("Failed to init WSA with error: {}", WSAGetLastError().0),
-                _ => (),
+                0 => (),
+                _ => panic!("Failed to init WSA with error: {}", io::Error::last_os_error()),
             };
         }
 
@@ -42,7 +42,7 @@ impl TcpListner {
             if ioctlsocket(socket, FIONBIO, &mut temp as *mut u32) != 0 {
                 panic!(
                     "Failed to set the socket to non blocking with error: {}",
-                    WSAGetLastError().0
+                    io::Error::last_os_error()
                 );
             };
         };
@@ -88,15 +88,13 @@ impl AsyncRead for TcpStream {
     ) -> Poll<io::Result<usize>> {
         match unsafe { recv(self.socket, buf, SEND_RECV_FLAGS(0)) } {
             n if n >= 0 => Poll::Ready(Ok(n as usize)),
-            _ => match unsafe { WSAGetLastError() }.0 {
-                e if e == WSAEWOULDBLOCK.0 => {
+            _ => match io::Error::last_os_error().kind() {
+                ErrorKind::WouldBlock => {
                     if unsafe {
                         WSAEventSelect(self.socket, Some(self.wsa_read_event), FD_READ as i32)
                     } != 0
                     {
-                        return Poll::Ready(Err(io::Error::from_raw_os_error(
-                            unsafe { WSAGetLastError() }.0,
-                        )));
+                        return Poll::Ready(Err(io::Error::last_os_error()));
                     }
 
                     let waker = cx.waker();
@@ -106,7 +104,7 @@ impl AsyncRead for TcpStream {
                     ));
                     Poll::Pending
                 }
-                e => Poll::Ready(Err(io::Error::from_raw_os_error(e))),
+                e => Poll::Ready(Err(io::Error::from(e))),
             },
         }
     }
@@ -184,7 +182,7 @@ impl Future for SocketBindFuture {
     ) -> std::task::Poll<Self::Output> {
         let addr_v4 = match self.addr.parse::<SocketAddrV4>() {
             Ok(a) => a,
-            Err(e) => return Poll::Ready(Err(io::Error::new(ErrorKind::Other, e))),
+            Err(e) => return Poll::Ready(Err(io::Error::new(ErrorKind::InvalidInput, e))),
         };
         let ip_addr = addr_v4.ip();
 
@@ -201,7 +199,7 @@ impl Future for SocketBindFuture {
             )
         } {
             0 => Poll::Ready(Ok(())),
-            _ => Poll::Ready(Err(io::Error::from(io::ErrorKind::Other))),
+            _ => Poll::Ready(Err(io::Error::last_os_error())),
         }
     }
 }
@@ -232,9 +230,7 @@ impl Future for SocketAcceptFuture {
                         WSAEventSelect(self.socket, Some(self.wsa_event), FD_ACCEPT as i32)
                     } != 0
                     {
-                        return Poll::Ready(Err(io::Error::from_raw_os_error(
-                            unsafe { WSAGetLastError() }.0,
-                        )));
+                        return Poll::Ready(Err(io::Error::last_os_error()));
                     }
 
                     let waker = cx.waker();
