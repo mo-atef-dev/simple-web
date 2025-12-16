@@ -14,7 +14,7 @@ use windows::Win32::{
     },
 };
 
-use futures::{AsyncRead, AsyncWrite, Stream};
+use futures::{AsyncRead, AsyncWrite, FutureExt, Stream};
 
 use crate::async_io::{Event, event_loop, services::windows_utils};
 
@@ -53,10 +53,10 @@ impl TcpListner {
         }
     }
 
-    pub async fn incoming(&'_ self) -> io::Result<Incoming<'_>> {
-        Ok(Incoming {
-            socket: &self.socket,
-        })
+    pub fn incoming(&'_ self) -> Incoming<'_> {
+        Incoming {
+            listener: &self,
+        }
     }
 
     pub async fn accept(&self) -> io::Result<TcpStream> {
@@ -148,17 +148,28 @@ impl Drop for TcpStream {
 }
 
 pub struct Incoming<'a> {
-    socket: &'a SOCKET,
+    listener: &'a TcpListner,
 }
 
 impl<'a> Stream for Incoming<'a> {
-    type Item = TcpStream;
+    type Item = io::Result<TcpStream>;
 
     fn poll_next(
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
-        todo!()
+        let mut future = SocketAcceptFuture::new(self.listener.socket);
+
+        match future.poll_unpin(cx)  {
+            Poll::Ready(Ok(stream)) => Poll::Ready(Some(Ok(stream))),
+            Poll::Ready(Err(e)) => {
+                if e.kind() == ErrorKind::Interrupted {
+                    return Poll::Ready(None);
+                }
+                Poll::Ready(Some(Err(e)))
+            },
+            Poll::Pending => Poll::Pending,
+        }
     }
 }
 
