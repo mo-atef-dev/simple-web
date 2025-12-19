@@ -1,22 +1,13 @@
 use std::{cell::RefCell, collections::{BTreeMap, VecDeque}, pin::Pin, rc::Rc, sync::{Arc, Mutex}, task::{Context, Poll, Wake, Waker}};
 use core::future::Future;
-use windows::Win32::{Foundation::{GetLastError, HANDLE, WAIT_EVENT, WAIT_FAILED, WAIT_OBJECT_0}, System::Threading::{INFINITE, WaitForMultipleObjects}};
+use services::base;
+
+use crate::async_io::services::base::Event;
 
 pub mod services;
 
 thread_local! {
     static EVENT_ARRAY: Rc<RefCell<Vec<Event>>> = Rc::new(RefCell::new(Vec::new()));
-}
-
-struct Event {
-    handle: HANDLE,
-    waker: Waker,
-}
-
-impl Event {
-    pub fn new(handle: HANDLE, waker: Waker) -> Event {
-        Event { handle, waker }
-    }
 }
 
 mod event_loop {
@@ -63,21 +54,21 @@ impl Executor {
         let event_array = EVENT_ARRAY.with(|v| v.clone());
         loop {
             let mut events = event_array.borrow_mut();
-            let handles = events.iter().map(|e| e.handle).collect::<Vec<_>>();
-            if handles.len() < 1 {
+
+            // In case there are no events, run all the tasks stored (in theory, this should never be reached)
+            if events.len() < 1 {
                 if self.tasks.len() < 1 { break; }
                 
+                // Run all the tasks and only retain tasks that are still pending
                 self.tasks.retain(|_, t| Executor::run_task(self.ready_tasks.clone(), t).is_pending());
                 continue;
             }
-            match unsafe { WaitForMultipleObjects(handles.as_slice(), false, INFINITE)} {
-                WAIT_EVENT(e) if e >= WAIT_OBJECT_0.0 && e < WAIT_OBJECT_0.0 + handles.len() as u32 => {
-                    let i = (e - WAIT_OBJECT_0.0) as usize;
-                    let event = events.remove(i);
 
+            match base::wait_for_events(&mut events) {
+                Ok(Some(event)) => {
                     drop(events); // Because it may be borrowed again when a task is running
 
-                    event.waker.wake();
+                    event.waker().wake();
 
                     let mut tasks = self.ready_tasks.lock().unwrap();
                     while let Some(task_id) = tasks.pop_front() {
@@ -89,11 +80,10 @@ impl Executor {
                         }
                     }
                 },
-                WAIT_FAILED => {
-                    let error = unsafe{ GetLastError() };
-                    panic!("Wait for events ended with error {}", error.0);
+                Err(error) => {
+                    panic!("Wait for events ended with error {:?}", error);
                 },
-                _ => {
+                Ok(None) => {
 
                 },
             }

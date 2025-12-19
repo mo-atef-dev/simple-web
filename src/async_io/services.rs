@@ -2,6 +2,7 @@ use std::{error::Error, fmt::Display};
 
 pub mod timer;
 pub mod network;
+pub mod base;
 
 #[derive(Debug)]
 pub struct AsyncError {
@@ -20,13 +21,5 @@ impl Error for AsyncError {}
 impl AsyncError {
     pub fn new(msg: &'static str) -> AsyncError {
         AsyncError { msg }
-    }
-}
-
-mod windows_utils {
-    pub mod error {
-        pub fn from_hresult(hresult: i32) -> i32 {
-            hresult & 0xFFFF
-        }
     }
 }

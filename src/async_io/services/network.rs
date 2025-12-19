@@ -1,36 +1,29 @@
 use std::{
-    io::{self, ErrorKind},
-    net::SocketAddrV4,
-    os::raw::c_void,
+    io::{self, ErrorKind, Read},
+    net::{self, SocketAddrV4},
+    os::{raw::c_void, windows::{io::{AsRawSocket, FromRawSocket}, raw}},
     task::Poll,
 };
 use windows::Win32::{
     Foundation::{CloseHandle, HANDLE},
     Networking::WinSock::{
-        AF_INET, FD_ACCEPT, FD_READ, FIONBIO, IN_ADDR, IPPROTO_TCP, SEND_RECV_FLAGS, SOCK_STREAM,
-        SOCKADDR, SOCKADDR_IN, SOCKET, WSACreateEvent, WSADATA, WSAEVENT, WSAEWOULDBLOCK,
-        WSAEventSelect, WSAStartup, accept, bind, closesocket, ioctlsocket,
-        listen, recv, socket,
+        AF_INET, FD_ACCEPT, FD_READ, FIONBIO, IN_ADDR, IPPROTO_TCP, SOCK_STREAM,
+        SOCKADDR, SOCKADDR_IN, SOCKET, WSAEVENT, WSAEventSelect, bind, ioctlsocket,
+        listen, socket,
     },
 };
 
 use futures::{AsyncRead, AsyncWrite, FutureExt, Stream};
 
-use crate::async_io::{Event, event_loop, services::windows_utils};
+use crate::async_io::{Event, event_loop, services::base::{self, WSA::{create_event, set_event_flag}}};
 
-pub struct TcpListner {
-    socket: SOCKET,
+pub struct TcpListener {
+    std_listener: net::TcpListener,
 }
 
-impl TcpListner {
-    pub async fn bind(addr: &'static str) -> io::Result<TcpListner> {
-        unsafe {
-            let mut wsdata = WSADATA::default();
-            match WSAStartup((2 << 8) | 2, &mut wsdata as *mut WSADATA) {
-                0 => (),
-                _ => panic!("Failed to init WSA with error: {}", io::Error::last_os_error()),
-            };
-        }
+impl TcpListener {
+    pub async fn bind(addr: &'static str) -> io::Result<TcpListener> {
+        base::WSA::init_network().expect("Failed to init WSA");
 
         let socket = unsafe { socket(AF_INET.0 as i32, SOCK_STREAM, IPPROTO_TCP.0) }.unwrap();
 
@@ -48,61 +41,69 @@ impl TcpListner {
         };
 
         match unsafe { listen(socket, 4) } {
-            0 => Ok(TcpListner { socket }),
-            _ => Err(io::Error::from(io::ErrorKind::Other)),
+            0 => Ok(TcpListener {
+                std_listener: unsafe { net::TcpListener::from_raw_socket(socket.0 as raw::SOCKET)}
+            }),
+            _ => Err(io::Error::last_os_error()),
         }
     }
 
     pub fn incoming(&'_ self) -> Incoming<'_> {
-        Incoming {
-            listener: &self,
-        }
+        Incoming::new(&self)
     }
 
     pub async fn accept(&self) -> io::Result<TcpStream> {
-        let future = SocketAcceptFuture::new(self.socket);
+        let future = SocketAcceptFuture::new(&self.std_listener);
 
         future.await
     }
 }
 
+impl Drop for TcpListener {
+    fn drop(&mut self) {
+        base::WSA::deinit_network().expect("Failed to cleanup WSA")
+    }
+}
+
 pub struct TcpStream {
     socket: SOCKET,
+    std_stream: std::net::TcpStream,
     wsa_read_event: WSAEVENT,
 }
 
-impl TcpStream {
-    pub fn new(socket: SOCKET) -> TcpStream {
+impl From<net::TcpStream> for TcpStream {
+    fn from(value: net::TcpStream) -> Self {
+        base::WSA::init_network().expect("Failed to init WSA");
+        let socket = SOCKET(value.as_raw_socket() as usize);
         TcpStream {
             socket,
-            wsa_read_event: unsafe { WSACreateEvent().expect("Failed to create WSA event handle") },
+            std_stream: value,
+            wsa_read_event: create_event().expect("Failed to create WSA event"),
         }
     }
 }
 
 impl AsyncRead for TcpStream {
     fn poll_read(
-        self: std::pin::Pin<&mut Self>,
+        mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
         buf: &mut [u8],
     ) -> Poll<io::Result<usize>> {
-        match unsafe { recv(self.socket, buf, SEND_RECV_FLAGS(0)) } {
-            n if n >= 0 => Poll::Ready(Ok(n as usize)),
-            _ => match io::Error::last_os_error().kind() {
+        match self.std_stream.read(buf) {
+            Ok(n) => Poll::Ready(Ok(n)),
+            Err(e) => match e.kind() {
                 ErrorKind::WouldBlock => {
-                    if unsafe {
-                        WSAEventSelect(self.socket, Some(self.wsa_read_event), FD_READ as i32)
-                    } != 0
-                    {
-                        return Poll::Ready(Err(io::Error::last_os_error()));
+                    match set_event_flag(self.socket, self.wsa_read_event, FD_READ) {
+                        Ok(_) => {
+                            let waker = cx.waker();
+                            event_loop::push(Event::new(
+                                HANDLE(self.wsa_read_event.0 as *mut c_void),
+                                waker.clone(),
+                            ));
+                            Poll::Pending
+                        }
+                        Err(e) => Poll::Ready(Err(e))
                     }
-
-                    let waker = cx.waker();
-                    event_loop::push(Event::new(
-                        HANDLE(self.wsa_read_event.0 as *mut c_void),
-                        waker.clone(),
-                    ));
-                    Poll::Pending
                 }
                 e => Poll::Ready(Err(io::Error::from(e))),
             },
@@ -136,32 +137,39 @@ impl AsyncWrite for TcpStream {
 
 impl Drop for TcpStream {
     fn drop(&mut self) {
+        base::WSA::deinit_network().expect("Failed to cleanup WSA");
         unsafe {
             CloseHandle(HANDLE(self.wsa_read_event.0 as *mut c_void))
                 .expect("Failed to close socket read event handle");
-        }
-        match unsafe { closesocket(self.socket) } {
-            0 => (),
-            _ => panic!("Failed to close the socket of the stream"),
         }
     }
 }
 
 pub struct Incoming<'a> {
-    listener: &'a TcpListner,
+    listener: &'a TcpListener,
+    future: SocketAcceptFuture<'a>,
+}
+
+impl<'a> Incoming<'a> {
+    pub fn new(listener: &'a TcpListener) -> Incoming<'a> {
+        Incoming { listener, future: SocketAcceptFuture::new(&listener.std_listener) }
+    }
 }
 
 impl<'a> Stream for Incoming<'a> {
     type Item = io::Result<TcpStream>;
 
     fn poll_next(
-        self: std::pin::Pin<&mut Self>,
+        mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
-        let mut future = SocketAcceptFuture::new(self.listener.socket);
-
-        match future.poll_unpin(cx)  {
-            Poll::Ready(Ok(stream)) => Poll::Ready(Some(Ok(stream))),
+        match self.as_mut().future.poll_unpin(cx)  {
+            Poll::Ready(Ok(stream)) => {
+                // Replace the future so next time a new future is polled.
+                // This is because in Rust the future behaviour is undefined if polled again after returning ready.
+                self.as_mut().future = SocketAcceptFuture::new(&self.listener.std_listener);
+                Poll::Ready(Some(Ok(stream)))
+            },
             Poll::Ready(Err(e)) => {
                 if e.kind() == ErrorKind::Interrupted {
                     return Poll::Ready(None);
@@ -215,30 +223,31 @@ impl Future for SocketBindFuture {
     }
 }
 
-struct SocketAcceptFuture {
-    socket: SOCKET,
+struct SocketAcceptFuture<'a> {
+    listener: &'a net::TcpListener,
     wsa_event: WSAEVENT,
 }
 
-impl SocketAcceptFuture {
-    pub fn new(socket: SOCKET) -> SocketAcceptFuture {
+impl<'a> SocketAcceptFuture<'a> {
+    pub fn new(listener: &'_ net::TcpListener) -> SocketAcceptFuture<'_> {
         SocketAcceptFuture {
-            socket,
-            wsa_event: unsafe { WSACreateEvent().expect("Failed to create WSA event handle") },
+            listener,
+            wsa_event: create_event().expect("Failed to create WSA event"),
         }
     }
 }
 
-impl Future for SocketAcceptFuture {
+impl Future for SocketAcceptFuture<'_> {
     type Output = io::Result<TcpStream>;
 
     fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
-        match unsafe { accept(self.socket, None, None) } {
-            Ok(s) => Poll::Ready(Ok(TcpStream::new(s))),
-            Err(error) => match windows_utils::error::from_hresult(error.code().0) {
-                e if e == WSAEWOULDBLOCK.0 => {
+        let socket = SOCKET(self.listener.as_raw_socket() as usize);
+        match self.listener.accept() {
+            Ok((stream, _)) => Poll::Ready(Ok(TcpStream::from(stream))),
+            Err(error) => match error.kind() {
+                ErrorKind::WouldBlock => {
                     if unsafe {
-                        WSAEventSelect(self.socket, Some(self.wsa_event), FD_ACCEPT as i32)
+                        WSAEventSelect(socket, Some(self.wsa_event), FD_ACCEPT as i32)
                     } != 0
                     {
                         return Poll::Ready(Err(io::Error::last_os_error()));
@@ -251,13 +260,13 @@ impl Future for SocketAcceptFuture {
                     ));
                     Poll::Pending
                 }
-                _ => Poll::Ready(Err(io::Error::from_raw_os_error(error.code().0))),
+                _ => Poll::Ready(Err(io::Error::last_os_error())),
             },
         }
     }
 }
 
-impl Drop for SocketAcceptFuture {
+impl Drop for SocketAcceptFuture<'_> {
     fn drop(&mut self) {
         unsafe {
             CloseHandle(HANDLE(self.wsa_event.0 as *mut c_void))
