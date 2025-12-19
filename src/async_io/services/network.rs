@@ -1,5 +1,5 @@
 use std::{
-    io::{self, ErrorKind, Read},
+    io::{self, ErrorKind, Read, Write},
     net::{self, SocketAddrV4},
     os::{raw::c_void, windows::{io::{AsRawSocket, FromRawSocket}, raw}},
     task::Poll,
@@ -7,9 +7,7 @@ use std::{
 use windows::Win32::{
     Foundation::{CloseHandle, HANDLE},
     Networking::WinSock::{
-        AF_INET, FD_ACCEPT, FD_READ, FIONBIO, IN_ADDR, IPPROTO_TCP, SOCK_STREAM,
-        SOCKADDR, SOCKADDR_IN, SOCKET, WSAEVENT, WSAEventSelect, bind, ioctlsocket,
-        listen, socket,
+        AF_INET, FD_ACCEPT, FD_CLOSE, FD_READ, FD_WRITE, FIONBIO, IN_ADDR, IPPROTO_TCP, SOCK_STREAM, SOCKADDR, SOCKADDR_IN, SOCKET, WSAEVENT, WSAEventSelect, bind, ioctlsocket, listen, socket
     },
 };
 
@@ -69,6 +67,8 @@ pub struct TcpStream {
     socket: SOCKET,
     std_stream: std::net::TcpStream,
     wsa_read_event: WSAEVENT,
+    wsa_write_event: WSAEVENT,
+    wsa_shutdown_event: WSAEVENT,
 }
 
 impl From<net::TcpStream> for TcpStream {
@@ -79,6 +79,8 @@ impl From<net::TcpStream> for TcpStream {
             socket,
             std_stream: value,
             wsa_read_event: create_event().expect("Failed to create WSA event"),
+            wsa_write_event: create_event().expect("Failed to create WSA event"),
+            wsa_shutdown_event: create_event().expect("Failed to create WSA event"),
         }
     }
 }
@@ -104,7 +106,8 @@ impl AsyncRead for TcpStream {
                         }
                         Err(e) => Poll::Ready(Err(e))
                     }
-                }
+                },
+                ErrorKind::Interrupted => Poll::Pending,
                 e => Poll::Ready(Err(io::Error::from(e))),
             },
         }
@@ -113,25 +116,66 @@ impl AsyncRead for TcpStream {
 
 impl AsyncWrite for TcpStream {
     fn poll_write(
-        self: std::pin::Pin<&mut Self>,
+        mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        todo!()
+        match self.std_stream.write(buf) {
+            Ok(n) => Poll::Ready(Ok(n)),
+            Err(e) => match e.kind() {
+                ErrorKind::WouldBlock => {
+                    match set_event_flag(self.socket, self.wsa_write_event, FD_WRITE) {
+                        Ok(_) => {
+                            let waker = cx.waker();
+                            event_loop::push(Event::new(
+                                HANDLE(self.wsa_write_event.0 as *mut c_void),
+                                waker.clone(),
+                            ));
+                            Poll::Pending
+                        }
+                        Err(e) => Poll::Ready(Err(e))
+                    }
+                },
+                ErrorKind::Interrupted => Poll::Pending,
+                e => Poll::Ready(Err(io::Error::from(e))),
+            },
+        }
     }
 
     fn poll_flush(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
     ) -> Poll<io::Result<()>> {
-        todo!()
+        match self.std_stream.flush() {
+            Ok(n) => Poll::Ready(Ok(n)),
+            Err(e) => Poll::Ready(Err(io::Error::from(e))),
+        }
     }
 
     fn poll_close(
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> Poll<io::Result<()>> {
-        todo!()
+        match self.std_stream.shutdown(net::Shutdown::Write) {
+            Ok(_) => Poll::Ready(Ok(())),
+            Err(e) => match e.kind() {
+                ErrorKind::WouldBlock => {
+                    match set_event_flag(self.socket, self.wsa_shutdown_event, FD_CLOSE) {
+                        Ok(_) => {
+                            let waker = cx.waker();
+                            event_loop::push(Event::new(
+                                HANDLE(self.wsa_shutdown_event.0 as *mut c_void),
+                                waker.clone(),
+                            ));
+                            Poll::Pending
+                        }
+                        Err(e) => Poll::Ready(Err(e))
+                    }
+                },
+                ErrorKind::Interrupted => Poll::Pending,
+                e => Poll::Ready(Err(io::Error::from(e))),
+            },
+        }
     }
 }
 
