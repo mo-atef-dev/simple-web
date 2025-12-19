@@ -15,7 +15,7 @@ use windows::Win32::{
 
 use futures::{AsyncRead, AsyncWrite, FutureExt, Stream};
 
-use crate::async_io::{Event, event_loop, services::base::{self, WSA::{create_event, set_event_flag}}};
+use crate::async_io::{Event, event_loop, services::base::{self, wsa::{create_event, set_event_flag}}};
 
 pub struct TcpListener {
     std_listener: net::TcpListener,
@@ -23,7 +23,7 @@ pub struct TcpListener {
 
 impl TcpListener {
     pub async fn bind(addr: &'static str) -> io::Result<TcpListener> {
-        base::WSA::init_network().expect("Failed to init WSA");
+        base::wsa::init_network().expect("Failed to init WSA");
 
         let socket = unsafe { socket(AF_INET.0 as i32, SOCK_STREAM, IPPROTO_TCP.0) }.unwrap();
 
@@ -61,7 +61,7 @@ impl TcpListener {
 
 impl Drop for TcpListener {
     fn drop(&mut self) {
-        base::WSA::deinit_network().expect("Failed to cleanup WSA")
+        base::wsa::deinit_network().expect("Failed to cleanup WSA")
     }
 }
 
@@ -73,7 +73,7 @@ pub struct TcpStream {
 
 impl From<net::TcpStream> for TcpStream {
     fn from(value: net::TcpStream) -> Self {
-        base::WSA::init_network().expect("Failed to init WSA");
+        base::wsa::init_network().expect("Failed to init WSA");
         let socket = SOCKET(value.as_raw_socket() as usize);
         TcpStream {
             socket,
@@ -137,7 +137,7 @@ impl AsyncWrite for TcpStream {
 
 impl Drop for TcpStream {
     fn drop(&mut self) {
-        base::WSA::deinit_network().expect("Failed to cleanup WSA");
+        base::wsa::deinit_network().expect("Failed to cleanup WSA");
         unsafe {
             CloseHandle(HANDLE(self.wsa_read_event.0 as *mut c_void))
                 .expect("Failed to close socket read event handle");

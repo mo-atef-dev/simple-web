@@ -1,4 +1,4 @@
-pub mod WSA {
+pub mod wsa {
     use std::io;
 
     use windows::Win32::
