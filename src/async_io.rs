@@ -46,74 +46,65 @@ impl Wake for TaskWaker {
 
 pub struct Executor {
     ready_tasks: TaskQueue,
-    tasks: BTreeMap<u32, Task>,
+    tasks: RefCell<BTreeMap<u32, Task>>,
 }
 
 impl Executor {
-    pub fn run(&mut self) {
+    pub fn run(&self) {
         let event_array = EVENT_ARRAY.with(|v| v.clone());
         loop {
-            let mut events = event_array.borrow_mut();
-
-            // In case there are no events, run all the tasks stored (in theory, this should never be reached)
-            if events.len() < 1 {
-                if self.tasks.len() < 1 { break; }
-                
-                // Run all the tasks and only retain tasks that are still pending
-                self.tasks.retain(|_, t| Executor::run_task(self.ready_tasks.clone(), t).is_pending());
-                continue;
-            }
-
-            match base::wait_for_events(&mut events) {
-                Ok(Some(event)) => {
-                    drop(events); // Because it may be borrowed again when a task is running
-
-                    event.waker().wake();
-
-                    let mut tasks = self.ready_tasks.lock().unwrap();
-                    while let Some(task_id) = tasks.pop_front() {
-                        if let Some(task) = self.tasks.get_mut(&task_id) {
-                            let _ = match Executor::run_task(self.ready_tasks.clone(), task) {
-                                Poll::Pending => None,
-                                Poll::Ready(_) => self.tasks.remove(&task_id),
+            // Run all ready tasks
+            loop {
+                // Don't use a while let loop here because we want the lock to be dropped when running the task since
+                // the task may access the TaskQueue (if it spawns other tasks)
+                let task_id = self.ready_tasks.lock().unwrap().pop_front();
+                match task_id {
+                    Some(task_id ) => {
+                        let mut tasks = self.tasks.borrow_mut();
+                        if let Some(mut task) = tasks.remove(&task_id) {
+                            drop(tasks); // In case it is borrowed while a task is running
+                            let _ = match Executor::run_task(self.ready_tasks.clone(), &mut task) {
+                                Poll::Pending => self.tasks.borrow_mut().insert(task_id, task),
+                                Poll::Ready(_) => None,
                             };
                         }
-                    }
-                },
-                Err(error) => {
-                    panic!("Wait for events ended with error {:?}", error);
-                },
-                Ok(None) => {
-
-                },
+                    },
+                    None => break,
+                }
+            }
+            
+            // Block on OS events
+            let mut events = event_array.borrow_mut();
+            match base::wait_for_events(&mut events) {
+                Ok(Some(event)) => event.waker().wake(),
+                Err(error) => panic!("Wait for events ended with error {:?}", error),
+                Ok(None) => (),
             }
         }
     }
 
-    pub fn spawn_task(&mut self, future: impl Future<Output = ()> + 'static) {
-        let id = match self.tasks.last_key_value() {
+    pub fn spawn_task(&self, future: impl Future<Output = ()> + 'static) {
+        let id = match self.tasks.borrow().last_key_value() {
             Some((i, _)) => *i + 1,
             None => 0,
         };
-        let mut task = Task {
+        let task = Task {
             future: Box::pin(future),
             id: id,
         };
-        match Executor::run_task(self.ready_tasks.clone(), &mut task) {
-            Poll::Pending => {
-                match self.tasks.insert(task.id, task) {
-                    Some(_) => panic!("Task id already exists!"),
-                    None => (),
-                }
-            },
-            Poll::Ready(_) => ()
+
+        match self.tasks.borrow_mut().insert(task.id, task) {
+            Some(_) => panic!("Task id already exists!"),
+            None => (),
         }
+
+        self.ready_tasks.lock().expect("Failed to push the id of the spawned task").push_back(id);
     }
 
     pub fn new() -> Executor {
         Executor {
             ready_tasks: Arc::new(Mutex::new(VecDeque::new())),
-            tasks: BTreeMap::new(),
+            tasks: RefCell::new(BTreeMap::new()),
         }
     }
 
