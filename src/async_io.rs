@@ -8,7 +8,9 @@ pub mod services;
 
 thread_local! {
     static EVENT_ARRAY: Rc<RefCell<Vec<Event>>> = Rc::new(RefCell::new(Vec::new()));
+    static CURRENT_EXECUTOR: RefCell<Option<*const Executor>> = RefCell::new(None);
 }
+
 
 mod event_loop {
     use super::{EVENT_ARRAY, Event};
@@ -51,6 +53,8 @@ pub struct Executor {
 
 impl Executor {
     pub fn run(&self) {
+        CURRENT_EXECUTOR.with(|e| *(e.borrow_mut()) = Some(self as *const Executor));
+
         let event_array = EVENT_ARRAY.with(|v| v.clone());
         loop {
             // Run all ready tasks
@@ -81,6 +85,8 @@ impl Executor {
                 Ok(None) => (),
             }
         }
+
+        CURRENT_EXECUTOR.with(|e| *(e.borrow_mut()) = None);
     }
 
     pub fn spawn_task(&self, future: impl Future<Output = ()> + 'static) {
@@ -99,6 +105,18 @@ impl Executor {
         }
 
         self.ready_tasks.lock().expect("Failed to push the id of the spawned task").push_back(id);
+    }
+
+    pub fn spawn_task_on_current(future: impl Future<Output = ()> + 'static) {
+        CURRENT_EXECUTOR.with(|e| {
+            match *e.borrow() {
+                Some(executor) => {
+                    let executor = unsafe{&*executor};
+                    executor.spawn_task(future);
+                },
+                None => panic!("No executor context"),
+            }
+        });
     }
 
     pub fn new() -> Executor {
