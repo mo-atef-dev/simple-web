@@ -1,13 +1,13 @@
 use std::{
     io::{self, ErrorKind, Read, Write},
-    net::{self, SocketAddrV4},
+    net::{self, SocketAddr, SocketAddrV4},
     os::{raw::c_void, windows::{io::{AsRawSocket, FromRawSocket}, raw}},
     task::Poll,
 };
 use windows::Win32::{
     Foundation::{CloseHandle, HANDLE},
     Networking::WinSock::{
-        AF_INET, FD_ACCEPT, FD_CLOSE, FD_READ, FD_WRITE, FIONBIO, IN_ADDR, IPPROTO_TCP, SOCK_STREAM, SOCKADDR, SOCKADDR_IN, SOCKET, WSAEVENT, WSAEventSelect, bind, ioctlsocket, listen, socket
+        AF_INET, FD_ACCEPT, FD_CLOSE, FD_READ, FD_WRITE, FIONBIO, IN_ADDR, IPPROTO_TCP, SOCK_STREAM, SOCKADDR, SOCKADDR_IN, SOCKET, WSACloseEvent, WSAEVENT, WSAEventSelect, bind, ioctlsocket, listen, socket
     },
 };
 
@@ -20,7 +20,7 @@ pub struct TcpListener {
 }
 
 impl TcpListener {
-    pub async fn bind(addr: &'static str) -> io::Result<TcpListener> {
+    pub async fn bind(addr: String) -> io::Result<TcpListener> {
         base::wsa::init_network().expect("Failed to init WSA");
 
         let socket = unsafe { socket(AF_INET.0 as i32, SOCK_STREAM, IPPROTO_TCP.0) }.unwrap();
@@ -189,6 +189,17 @@ impl Drop for TcpStream {
     }
 }
 
+impl TcpStream {
+    pub fn peer_addr(&self) -> io::Result<SocketAddrV4> {
+        let peer_addr = self.std_stream.peer_addr()?;
+        if let SocketAddr::V4(v4_addr) = peer_addr {
+            Ok(v4_addr)
+        } else {
+            Err(io::Error::from(io::ErrorKind::AddrNotAvailable))
+        }
+    }
+}
+
 pub struct Incoming<'a> {
     listener: &'a TcpListener,
     future: SocketAcceptFuture<'a>,
@@ -227,11 +238,11 @@ impl<'a> Stream for Incoming<'a> {
 
 struct SocketBindFuture {
     socket: SOCKET,
-    addr: &'static str,
+    addr: String,
 }
 
 impl SocketBindFuture {
-    fn new(socket: SOCKET, addr: &'static str) -> SocketBindFuture {
+    fn new(socket: SOCKET, addr: String) -> SocketBindFuture {
         SocketBindFuture { socket, addr }
     }
 }
