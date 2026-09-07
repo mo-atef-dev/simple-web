@@ -72,6 +72,10 @@ impl Event {
 ///
 /// This function will return an error if .
 pub fn wait_for_events(events: &mut RefMut<'_, Vec<Event>>) -> io::Result<Option<Event>> {
+    if events.len() < 1 {
+        return Ok(None);
+    }
+
     let handles = events.iter().map(|e| e.handle).collect::<Vec<_>>();
     match unsafe { WaitForMultipleObjects(handles.as_slice(), false, INFINITE) } {
         WAIT_EVENT(e) if e >= WAIT_OBJECT_0.0 && e < WAIT_OBJECT_0.0 + handles.len() as u32 => {
