@@ -323,8 +323,13 @@ impl Future for SocketAcceptFuture<'_> {
 
 impl Drop for SocketAcceptFuture<'_> {
     fn drop(&mut self) {
+        let socket = SOCKET(self.listener.as_raw_socket() as usize);
         unsafe {
-            CloseHandle(HANDLE(self.wsa_event.0 as *mut c_void))
+            if WSAEventSelect(socket, None, 0) != 0 {
+                panic!("Failed to remove accept event from listening socket: {:?}",
+                    io::Error::last_os_error());
+            }
+            WSACloseEvent(self.wsa_event)
                 .expect("Failed to close socket accept event handle");
         }
     }
