@@ -1,11 +1,11 @@
-use log::{error, info};
+use futures::{AsyncWriteExt, StreamExt, io::BufReader};
+use log::{error, info, warn};
 use std::{
     fs,
-    io::{BufReader, Write},
-    net::{TcpListener, TcpStream},
     path::Path,
     sync::atomic::AtomicBool,
 };
+use async_io::services::network::{TcpListener, TcpStream};
 
 pub mod formats;
 pub mod async_io;
@@ -26,31 +26,32 @@ impl HttpServer {
         }
     }
 
-    pub fn run(&self) -> Result<(), &'static str> {
-        let listener = TcpListener::bind(self.address.as_str()).unwrap();
+    pub async fn run(&self) -> Result<(), &'static str> {
+        let listener = TcpListener::bind(String::from(self.address.as_str())).await.unwrap();
 
         info!("Listening for connections on http://{} ...", self.address);
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            info!("Received connection from {:?}", stream.peer_addr().unwrap());
+        loop {
+            match listener.accept().await {
+                Ok(mut stream) => {
+                    info!("Received connection from {:?}", stream.peer_addr().unwrap());
 
-            let response = match self.handle_connection(&mut stream) {
-                Ok(Some(r)) => r,
-                Ok(None) => continue,
+                    let response = match self.handle_connection(&mut stream).await {
+                        Ok(Some(r)) => r,
+                        Ok(None) => continue,
+                        Err(e) => {
+                            error!("Error in handling connection: {e}");
+                            continue;
+                        }
+                    };
+                    send_response(&mut stream, &response).await;
+                    info!("Response sent to {:?}", stream.peer_addr().unwrap());
+                },
                 Err(e) => {
-                    error!("Error in handling connection: {e}");
-                    continue;
-                }
-            };
-            send_response(&mut stream, &response);
-            if let Some(signal) = self.kill_signal {
-                if signal.load(std::sync::atomic::Ordering::Acquire) {
-                    break;
+                    error!("Server is aborted due to error {:?}", e);
+                    return Err("Failed to accept connection")
                 }
             }
         }
-
-        Ok(())
     }
 
     pub fn register_endpoint(&mut self, endpoint: HttpEndpoint) -> Result<(), &'static str> {
@@ -58,12 +59,12 @@ impl HttpServer {
         Ok(())
     }
 
-    fn handle_connection(
+    async fn handle_connection(
         &self,
         stream: &mut TcpStream,
     ) -> Result<Option<HttpResponse>, &'static str> {
         let reader = BufReader::new(stream);
-        let request = HttpRequest::from_buf_reader(reader)?;
+        let request = HttpRequest::from_buf_reader(reader).await?;
 
         let request = match request {
             Some(r) => r,
@@ -125,6 +126,6 @@ impl HttpResponse {
     }
 }
 
-fn send_response(stream: &mut TcpStream, response: &HttpResponse) {
-    let _ = stream.write_all(response.to_string().as_bytes());
+async fn send_response(stream: &mut TcpStream, response: &HttpResponse) {
+    let _ = stream.write_all(response.to_string().as_bytes()).await;
 }
