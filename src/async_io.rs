@@ -13,7 +13,7 @@ thread_local! {
 
 
 mod event_loop {
-    use super::{EVENT_ARRAY, Event};
+use super::{EVENT_ARRAY, Event};
 
     pub fn push(event: Event) {
         let event_array = EVENT_ARRAY.with(|v| v.clone());
@@ -61,6 +61,7 @@ impl Executor {
             loop {
                 // Don't use a while let loop here because we want the lock to be dropped when running the task since
                 // the task may access the TaskQueue (if it spawns other tasks)
+                log::debug!("Running ready tasks");
                 let task_id = self.ready_tasks.lock().unwrap().pop_front();
                 match task_id {
                     Some(task_id ) => {
@@ -77,13 +78,16 @@ impl Executor {
                 }
             }
             
+            log::debug!("All ready tasks have been run, waiting for events");
+
             // Block on OS events
             let mut events = event_array.borrow_mut();
             match base::wait_for_events(&mut events) {
                 Ok(Some(event)) => event.waker().wake(),
                 Err(error) => panic!("Wait for events ended with error {:?}", error),
-                Ok(None) => (),
+                Ok(None) => break,
             }
+            log::debug!("Wait on events ended");
         }
 
         CURRENT_EXECUTOR.with(|e| *(e.borrow_mut()) = None);

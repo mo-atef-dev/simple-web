@@ -47,6 +47,7 @@ use windows::Win32::{
     Foundation::{HANDLE, WAIT_EVENT, WAIT_FAILED, WAIT_OBJECT_0}, System::Threading::{INFINITE, WaitForMultipleObjects},
 };
 
+#[derive(Debug)]
 pub struct Event {
     handle: HANDLE,
     waker: Waker,
@@ -77,6 +78,7 @@ pub fn wait_for_events(events: &mut RefMut<'_, Vec<Event>>) -> io::Result<Option
     }
 
     let handles = events.iter().map(|e| e.handle).collect::<Vec<_>>();
+    log::debug!("Waiting for handles: {:?}", handles);
     match unsafe { WaitForMultipleObjects(handles.as_slice(), false, INFINITE) } {
         WAIT_EVENT(e) if e >= WAIT_OBJECT_0.0 && e < WAIT_OBJECT_0.0 + handles.len() as u32 => {
             let i = (e - WAIT_OBJECT_0.0) as usize;
