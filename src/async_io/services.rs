@@ -3,6 +3,7 @@ use std::{error::Error, fmt::Display};
 pub mod timer;
 pub mod network;
 pub mod base;
+pub mod cancellation;
 
 #[derive(Debug)]
 pub struct AsyncError {
