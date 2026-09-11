@@ -40,7 +40,7 @@ impl Future for TimerFuture {
                 match unsafe { SetWaitableTimer(self.handle, &due_time, 0, None, None, false) } {
                     Ok(_) => {
                         let waker = cx.waker();
-                        event_loop::push(Event::new(self.handle, waker.clone()));
+                        event_loop::push(Event::from_handle(self.handle, waker.clone()));
                         self.started = true;
                         Poll::Pending
                     }
@@ -61,7 +61,10 @@ impl Future for TimerFuture {
 impl Drop for TimerFuture {
     fn drop(&mut self) {
         unsafe {
-            CloseHandle(self.handle).expect("Failed to close timer handle");
+            CloseHandle(self.handle)
+                .expect("Failed to close timer handle");
+
+            event_loop::remove_by_handle(self.handle.0 as isize);
         }
     }
 }

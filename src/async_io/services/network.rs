@@ -13,7 +13,7 @@ use windows::Win32::{
 
 use futures::{AsyncRead, AsyncWrite, FutureExt, Stream};
 
-use crate::async_io::{Event, event_loop, services::base::{self, wsa::{create_event, set_event_flag}}};
+use crate::async_io::{Event, event_loop, services::base::{self, wsa::{create_event, event_select}}};
 
 pub struct TcpListener {
     std_listener: net::TcpListener,
@@ -95,10 +95,10 @@ impl AsyncRead for TcpStream {
             Ok(n) => Poll::Ready(Ok(n)),
             Err(e) => match e.kind() {
                 ErrorKind::WouldBlock => {
-                    match set_event_flag(self.socket, self.wsa_read_event, FD_READ) {
+                    match event_select(self.socket, self.wsa_read_event, FD_READ) {
                         Ok(_) => {
                             let waker = cx.waker();
-                            event_loop::push(Event::new(
+                            event_loop::push(Event::from_handle(
                                 HANDLE(self.wsa_read_event.0 as *mut c_void),
                                 waker.clone(),
                             ));
@@ -124,10 +124,10 @@ impl AsyncWrite for TcpStream {
             Ok(n) => Poll::Ready(Ok(n)),
             Err(e) => match e.kind() {
                 ErrorKind::WouldBlock => {
-                    match set_event_flag(self.socket, self.wsa_write_event, FD_WRITE) {
+                    match event_select(self.socket, self.wsa_write_event, FD_WRITE) {
                         Ok(_) => {
                             let waker = cx.waker();
-                            event_loop::push(Event::new(
+                            event_loop::push(Event::from_handle(
                                 HANDLE(self.wsa_write_event.0 as *mut c_void),
                                 waker.clone(),
                             ));
@@ -160,10 +160,10 @@ impl AsyncWrite for TcpStream {
             Ok(_) => Poll::Ready(Ok(())),
             Err(e) => match e.kind() {
                 ErrorKind::WouldBlock => {
-                    match set_event_flag(self.socket, self.wsa_shutdown_event, FD_CLOSE) {
+                    match event_select(self.socket, self.wsa_shutdown_event, FD_CLOSE) {
                         Ok(_) => {
                             let waker = cx.waker();
-                            event_loop::push(Event::new(
+                            event_loop::push(Event::from_handle(
                                 HANDLE(self.wsa_shutdown_event.0 as *mut c_void),
                                 waker.clone(),
                             ));
@@ -183,8 +183,15 @@ impl Drop for TcpStream {
     fn drop(&mut self) {
         base::wsa::deinit_network().expect("Failed to cleanup WSA");
         unsafe {
+            if WSAEventSelect(self.socket, None, 0) != 0 {
+                panic!("Failed to remove event from socket: {:?}",
+                    io::Error::last_os_error());
+            }
+
             CloseHandle(HANDLE(self.wsa_read_event.0 as *mut c_void))
                 .expect("Failed to close socket read event handle");
+
+            event_loop::remove_by_handle(self.wsa_read_event.0);
         }
     }
 }
@@ -309,7 +316,7 @@ impl Future for SocketAcceptFuture<'_> {
                     }
 
                     let waker = cx.waker();
-                    event_loop::push(Event::new(
+                    event_loop::push(Event::from_handle(
                         HANDLE(self.wsa_event.0 as *mut c_void),
                         waker.clone(),
                     ));
@@ -331,6 +338,8 @@ impl Drop for SocketAcceptFuture<'_> {
             }
             WSACloseEvent(self.wsa_event)
                 .expect("Failed to close socket accept event handle");
+
+            event_loop::remove_by_handle(self.wsa_event.0);
         }
     }
 }

@@ -8,7 +8,7 @@ pub mod wsa {
         }
     ;
 
-    pub fn set_event_flag(
+    pub fn event_select(
         socket: SOCKET,
         wsa_event_object: WSAEVENT,
         event_flag: u32,
@@ -16,6 +16,13 @@ pub mod wsa {
         match unsafe { WSAEventSelect(socket, Some(wsa_event_object), event_flag as i32) } {
             0 => Ok(()),
             _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    pub fn set_event(wsa_event_object: WSAEVENT) -> io::Result<()> {
+        match unsafe { windows::Win32::Networking::WinSock::WSASetEvent(wsa_event_object) } {
+            Ok(_) => Ok(()),
+            Err(_) => Err(io::Error::last_os_error()),
         }
     }
 
@@ -41,21 +48,58 @@ pub mod wsa {
     }
 }
 
-use std::{cell::RefMut, io, task::Waker};
+use std::{cell::RefMut, io, os::raw::c_void, task::Waker};
 
 use windows::Win32::{
     Foundation::{HANDLE, WAIT_EVENT, WAIT_FAILED, WAIT_OBJECT_0}, System::Threading::{INFINITE, WaitForMultipleObjects},
 };
 
 #[derive(Debug)]
+#[derive(Clone)]
 pub struct Event {
     handle: HANDLE,
     waker: Waker,
 }
 
 impl Event {
-    pub fn new(handle: HANDLE, waker: Waker) -> Event {
+    pub fn from_handle(handle: HANDLE, waker: Waker) -> Event {
         Event { handle, waker }
+    }
+
+    pub fn new(waker: Waker) -> Event {
+        let handle = wsa::create_event().expect("Failed to create WSAEvent");
+
+        log::debug!("Created an event with handle {}", handle.0);
+
+        Event { handle: HANDLE(handle.0 as *mut c_void), waker }
+    }
+
+    pub fn new_raw_handle() -> isize {
+        let handle = wsa::create_event().expect("Failed to create WSAEvent");
+        handle.0
+    }
+
+    pub fn os_handle(&self) -> isize {
+        self.handle.0 as isize
+    }
+
+    pub fn set_signaled(&self) -> io::Result<()> {
+        use windows::Win32::Networking::WinSock::WSAEVENT;
+        wsa::set_event(WSAEVENT(self.handle.0 as isize))
+    }
+
+    pub fn signaled(&self) -> io::Result<bool> {
+        let handles = [self.handle];
+
+        match unsafe { WaitForMultipleObjects(&handles, false, 0) } {
+            WAIT_EVENT(e) if e >= WAIT_OBJECT_0.0 && e < WAIT_OBJECT_0.0 + handles.len() as u32 => {
+                Ok(true)
+            }
+            WAIT_FAILED => {
+                Err(io::Error::last_os_error())
+            }
+            _ => Ok(false)
+        }
     }
 
     pub fn waker(self) -> Waker {
@@ -74,6 +118,7 @@ impl Event {
 /// This function will return an error if .
 pub fn wait_for_events(events: &mut RefMut<'_, Vec<Event>>) -> io::Result<Option<Event>> {
     if events.len() < 1 {
+        log::debug!("No events to to wait for");
         return Ok(None);
     }
 
