@@ -20,6 +20,12 @@ use super::{EVENT_ARRAY, Event};
         let mut events = event_array.borrow_mut();
         events.push(event);
     }
+
+    pub fn remove_by_handle(handle: isize) {
+        log::debug!("Removing event with handle: {}", handle);
+        let event_array = EVENT_ARRAY.with(|v| v.clone());
+        event_array.borrow_mut().retain(|e| e.os_handle() != handle);
+    }
 }
 
 struct Task {
@@ -63,6 +69,7 @@ impl Executor {
                 // the task may access the TaskQueue (if it spawns other tasks)
                 log::debug!("Running ready tasks");
                 let task_id = self.ready_tasks.lock().unwrap().pop_front();
+                log::debug!("Task id: {:?}", task_id);
                 match task_id {
                     Some(task_id ) => {
                         let mut tasks = self.tasks.borrow_mut();
@@ -70,7 +77,10 @@ impl Executor {
                             drop(tasks); // In case it is borrowed while a task is running
                             let _ = match Executor::run_task(self.ready_tasks.clone(), &mut task) {
                                 Poll::Pending => self.tasks.borrow_mut().insert(task_id, task),
-                                Poll::Ready(_) => None,
+                                Poll::Ready(_) => {
+                                    log::debug!("Task {} run to completion", task_id);
+                                    None
+                                },
                             };
                         }
                     },
@@ -78,7 +88,6 @@ impl Executor {
                 }
             }
             
-            log::debug!("All ready tasks have been run, waiting for events");
 
             // Block on OS events
             let mut events = event_array.borrow_mut();
@@ -108,6 +117,7 @@ impl Executor {
             None => (),
         }
 
+        log::debug!("Spawning task with id: {}", id);
         self.ready_tasks.lock().expect("Failed to push the id of the spawned task").push_back(id);
     }
 
