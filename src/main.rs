@@ -20,7 +20,7 @@ fn main() {
     // Test async functionality
     let executer = Rc::new(Executor::new());
     executer.spawn_task(async move {
-        let mut server = HttpServer::new("127.0.0.1:7878", Some(&KILL_SIGNAL));
+        let mut server = HttpServer::new("127.0.0.1:7878");
 
         server.register_endpoint(HttpEndpoint::new("GET", |u| u == "/" , index_endpoint)).unwrap();
 

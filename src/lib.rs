@@ -1,9 +1,8 @@
-use futures::{AsyncWriteExt, StreamExt, io::BufReader};
-use log::{error, info, warn};
+use futures::{AsyncWriteExt, io::BufReader};
+use log::{error, info};
 use std::{
     fs,
     path::Path,
-    sync::atomic::AtomicBool,
 };
 use async_io::services::network::{TcpListener, TcpStream};
 
@@ -14,15 +13,13 @@ pub use formats::http::{HttpHeader, HttpRequest, HttpResponse};
 pub struct HttpServer {
     address: String,
     endpoints: Vec<HttpEndpoint>,
-    kill_signal: Option<&'static AtomicBool>,
 }
 
 impl HttpServer {
-    pub fn new(address: &str, kill_signal: Option<&'static AtomicBool>) -> HttpServer {
+    pub fn new(address: &str) -> HttpServer {
         HttpServer {
             address: String::from(address),
             endpoints: Vec::new(),
-            kill_signal: kill_signal,
         }
     }
 
