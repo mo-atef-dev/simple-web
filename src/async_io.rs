@@ -53,6 +53,7 @@ impl Wake for TaskWaker {
 }
 
 pub struct Executor {
+    next_id: Cell<u32>,
     ready_tasks: TaskQueue,
     tasks: RefCell<BTreeMap<u32, Task>>,
 }
@@ -103,10 +104,8 @@ impl Executor {
     }
 
     pub fn spawn_task(&self, future: impl Future<Output = ()> + 'static) {
-        let id = match self.tasks.borrow().last_key_value() {
-            Some((i, _)) => *i + 1,
-            None => 0,
-        };
+        let id = self.next_id.get();
+        self.next_id.set(id + 1);
         let task = Task {
             future: Box::pin(future),
             id: id,
@@ -135,6 +134,7 @@ impl Executor {
 
     pub fn new() -> Executor {
         Executor {
+            next_id: Cell::new(0),
             ready_tasks: Arc::new(Mutex::new(VecDeque::new())),
             tasks: RefCell::new(BTreeMap::new()),
         }
