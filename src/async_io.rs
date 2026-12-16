@@ -1,31 +1,11 @@
-use std::{cell::RefCell, collections::{BTreeMap, VecDeque}, pin::Pin, rc::Rc, sync::{Arc, Mutex}, task::{Context, Poll, Wake, Waker}};
+use std::{cell::{Cell, RefCell}, collections::{BTreeMap, VecDeque}, pin::Pin, sync::{Arc, Mutex}, task::{Context, Poll, Wake, Waker}};
 use core::future::Future;
-use services::base;
-
-use crate::async_io::services::base::Event;
 
 pub mod services;
+pub mod platform;
 
 thread_local! {
-    static EVENT_ARRAY: Rc<RefCell<Vec<Event>>> = Rc::new(RefCell::new(Vec::new()));
     static CURRENT_EXECUTOR: RefCell<Option<*const Executor>> = RefCell::new(None);
-}
-
-
-mod event_loop {
-use super::{EVENT_ARRAY, Event};
-
-    pub fn push(event: Event) {
-        let event_array = EVENT_ARRAY.with(|v| v.clone());
-        let mut events = event_array.borrow_mut();
-        events.push(event);
-    }
-
-    pub fn remove_by_handle(handle: isize) {
-        log::debug!("Removing event with handle: {}", handle);
-        let event_array = EVENT_ARRAY.with(|v| v.clone());
-        event_array.borrow_mut().retain(|e| e.os_handle() != handle);
-    }
 }
 
 struct Task {
@@ -62,7 +42,6 @@ impl Executor {
     pub fn run(&self) {
         CURRENT_EXECUTOR.with(|e| *(e.borrow_mut()) = Some(self as *const Executor));
 
-        let event_array = EVENT_ARRAY.with(|v| v.clone());
         loop {
             // Run all ready tasks
             loop {
@@ -83,17 +62,17 @@ impl Executor {
                                     None
                                 },
                             };
+                        } else {
+                            panic!("Task with id {:?} is in the ready queue but not found in the tasks list", task_id);
                         }
                     },
                     None => break,
                 }
             }
-            
 
             // Block on OS events
-            let mut events = event_array.borrow_mut();
-            match base::wait_for_events(&mut events) {
-                Ok(Some(event)) => event.waker().wake(),
+            match platform::event_loop::with_events(platform::wait_for_event) {
+                Ok(Some(event)) => event.continuation(),
                 Err(error) => panic!("Wait for events ended with error {:?}", error),
                 Ok(None) => break,
             }
