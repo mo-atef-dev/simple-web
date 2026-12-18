@@ -80,7 +80,7 @@ impl Future for CancellationToken {
     type Output = std::io::Result<()>;
     
     fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if(self.polled == false) {
+        if self.polled == false {
             let mut copied_event = Event::from_os_handle(self.event.handle());
 
             let waker = cx.waker().clone();

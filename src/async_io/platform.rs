@@ -92,8 +92,7 @@ pub fn wait_for_event(events: &mut Vec<Event>) -> io::Result<Option<Event>> {
 }
 
 pub mod event_loop {
-    use std::{cell::RefCell, io::ErrorKind};
-    use futures::io;
+    use std::cell::RefCell;
     use crate::async_io::platform::Event;
 
     thread_local! {
