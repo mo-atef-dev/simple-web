@@ -1,10 +1,10 @@
-use std::{rc::Rc, sync::atomic::AtomicBool, time::Duration};
+use std::{rc::Rc, sync::Mutex, time::Duration};
 
-use simple_web::{HttpEndpoint, HttpRequest, HttpResponse, HttpServer, async_io::{self, Executor, services::cancellation}};
+use simple_web::{HttpEndpoint, HttpRequest, HttpResponse, HttpServer, async_io::{self, Executor, services::cancellation::{self, CancellationTokenSource}}};
 use env_logger::{self, Env};
 use windows::{Win32::System::Console::{CTRL_C_EVENT, SetConsoleCtrlHandler}, core::BOOL};
 
-static KILL_SIGNAL: AtomicBool = AtomicBool::new(false);
+static KILL_SIGNAL: Mutex<Option<CancellationTokenSource>> = Mutex::new(None);
 
 fn main() {
     // Initialize logging
@@ -14,8 +14,9 @@ fn main() {
         SetConsoleCtrlHandler(Some(handle_exit), true).unwrap();
     }
 
-    let cancel_token = cancellation::CancellationToken::new();
-    let source = cancel_token.source();
+    let cancel_token = cancellation::CancellationToken::new().unwrap();
+    let cancel_source = cancel_token.source();
+    KILL_SIGNAL.lock().unwrap().replace(cancel_source);
 
     // Test async functionality
     let executer = Rc::new(Executor::new());
@@ -25,39 +26,38 @@ fn main() {
         server.register_endpoint(HttpEndpoint::new("GET", |u| u == "/" , index_endpoint)).unwrap();
 
         server.register_endpoint(HttpEndpoint::default_file_get()).expect("Failed to register default file get endpoint");
-        // server.run().await.unwrap();
-        match cancellation::run_with_cancel(server.run(), cancel_token).await {
-            cancellation::CancelResult::Ok(_) => log::info!("Server ran to completion!!!"),
-            cancellation::CancelResult::Cancelled => log::info!("Server cancelled!!!"),
-        }
+        cancellation::run_with_cancel(server.run(), cancel_token).await;
 
         log::info!("Server shutting down...");
     });
-    executer.spawn_task(async move {
-        loop {
-            let _ = async_io::services::timer::delay(Duration::from_secs(1)).await.expect("Waiting failed!");
-
-            if KILL_SIGNAL.load(std::sync::atomic::Ordering::Acquire) == true {
-                match source.cancel() {
-                    Ok(_) => {
-                        log::info!("Interrupt signal (Ctrl + C), exiting server");
-                        break;
-                    },
-                    Err(_) => panic!("Server cancellation failed!"),
-                }
-            }
-        }
-    });
+    // executer.spawn_task(async move {
+    //     loop {
+    //         let _ = async_io::services::timer::delay(Duration::from_secs(5)).await.expect("Waiting failed!");
+    //         log::info!("5 seconds checkpoint");
+    //     }
+    // });
     executer.run();
 }
 
-fn index_endpoint(_: HttpRequest) -> Result<HttpResponse, &'static str> {
+async fn index_endpoint(_: HttpRequest) -> Result<HttpResponse, &'static str> {
+    // Delay to simulate async operation
+    async_io::services::timer::delay(Duration::from_secs(1)).await.expect("Waiting failed!");
+
     Ok(HttpResponse::file_response("index.html"))
 }
 
 unsafe extern "system" fn handle_exit(ctrl_type :u32) -> BOOL {
     if ctrl_type == CTRL_C_EVENT {
-        KILL_SIGNAL.store(true, std::sync::atomic::Ordering::Relaxed);
+        unsafe {
+            match KILL_SIGNAL.lock().unwrap().as_ref() {
+                Some(s) => s.cancel().expect("Failed to cancel"),
+                None => { 
+                    log::error!("Cancelling before setting the kill signal. Ctrl + C again to exit.");
+                        SetConsoleCtrlHandler(Some(handle_exit), false).unwrap();
+                        SetConsoleCtrlHandler(None, false).unwrap();
+                },
+            }
+        }
         return BOOL(1)
     }
     BOOL(0)

@@ -1,48 +1,45 @@
-use std::{pin::Pin, sync::{Arc, Mutex}, task::{Context, Poll}};
+use std::{pin::Pin, task::{Context, Poll}};
 
 use futures::{FutureExt, io};
 
-use crate::async_io::{event_loop, services::base::Event};
+use crate::async_io::platform::{Event, event_loop};
 
 pub enum CancelResult<T> {
     Ok(T),
     Cancelled
 }
 
-#[derive(Clone)]
 pub struct CancellationToken {
-    event: Arc<Mutex<Option<Event>>>
+    event: Event,
+    polled: bool,
 }
 
 impl CancellationToken {
-    pub fn new() -> Self {
-        Self {
-            event: Arc::new(Mutex::new(None))
-        }
+    pub fn new() -> io::Result<Self> {
+        let event = Event::new()?;
+        Ok(Self {
+            event: event,
+            polled: false
+        })
     }
 
     pub fn source(&self) -> CancellationTokenSource {
         CancellationTokenSource {
-            token: self.clone()
+            event_os_handle: self.event.handle()
         }
     }
 }
 
 pub struct CancellationTokenSource {
-    token: CancellationToken
+    event_os_handle: isize
 }
 
 impl CancellationTokenSource {
     pub fn cancel(&self) -> io::Result<()> {
-        let lock = self.token.event.try_lock().unwrap();
-        let event = lock.as_ref();
-
-        match event {
-            Some(event) => {
-                event.set_signaled()?;
-                Ok(())
-            },
-            None => Err(io::Error::new(std::io::ErrorKind::InvalidData, "Token not polled yet"))
+        let event = Event::from_os_handle(self.event_os_handle);
+        match event.signal() {
+            Ok(_) => Ok(()),
+            Err(e) => Err(e)
         }
     }
 }
@@ -82,22 +79,20 @@ impl<'a, T> Future for CancellationFuture<'a, T> {
 impl Future for CancellationToken {
     type Output = std::io::Result<()>;
     
-    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut lock = self.event.try_lock().unwrap();
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if(self.polled == false) {
+            let mut copied_event = Event::from_os_handle(self.event.handle());
 
-        match lock.as_ref() {
-            None => {
-                let event = Event::new(cx.waker().clone());
+            let waker = cx.waker().clone();
+            copied_event.set_continuation(move || {
+                waker.wake();
+            });
 
-                event_loop::push(event.clone());
-                *lock = Some(event);
-            },
-            Some(_) => ()
-        };
+            event_loop::push(copied_event);
+            self.polled = true;
+        }
 
-        let event = lock.as_ref().expect("An empty cancellation token event was polled");
-
-        match event.signaled() {
+        match self.event.signaled() {
             Ok(true) => Poll::Ready(Ok(())),
             Ok(false) => {
                 Poll::Pending

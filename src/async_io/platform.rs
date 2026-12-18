@@ -1,6 +1,7 @@
+use core::fmt;
 use std::{io, os::raw::c_void};
 
-use windows::Win32::{Foundation::{HANDLE, WAIT_EVENT, WAIT_FAILED, WAIT_OBJECT_0}, Networking::WinSock::{WSACreateEvent, WSAEVENT}, System::Threading::{INFINITE, WaitForMultipleObjects}};
+use windows::Win32::{Foundation::{HANDLE, WAIT_EVENT, WAIT_FAILED, WAIT_OBJECT_0}, Networking::WinSock::{WSACreateEvent, WSAEVENT}, System::Threading::{INFINITE, WaitForMultipleObjects, WaitForSingleObject}};
 
 pub mod timer;
 pub mod net;
@@ -13,6 +14,12 @@ pub enum AsyncResult<T> {
 pub struct Event {
     os_handle: isize,
     continuation: Option<Box<dyn FnOnce() -> ()>>
+}
+
+impl fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Event").field("os_handle", &self.os_handle).field("continuation", &self.continuation.is_some()).finish()
+    }
 }
 
 impl Event {
@@ -48,6 +55,14 @@ impl Event {
             c();
         }
     }
+    
+    pub fn signaled(&self) -> Result<bool, io::Error> {
+        match unsafe { WaitForSingleObject(HANDLE(self.os_handle as *mut c_void), 0) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_FAILED => Err(io::Error::last_os_error()),
+            _ => Ok(false),
+        }
+    }
 }
 
 pub fn wait_for_event(events: &mut Vec<Event>) -> io::Result<Option<Event>> {
@@ -77,9 +92,9 @@ pub fn wait_for_event(events: &mut Vec<Event>) -> io::Result<Option<Event>> {
 }
 
 pub mod event_loop {
-    use std::cell::RefCell;
-
-use crate::async_io::platform::Event;
+    use std::{cell::RefCell, io::ErrorKind};
+    use futures::io;
+    use crate::async_io::platform::Event;
 
     thread_local! {
         static EVENT_ARRAY: RefCell<Vec<Event>> = RefCell::new(Vec::new());
@@ -96,7 +111,6 @@ use crate::async_io::platform::Event;
     }
 
     pub fn remove_by_handle(handle: isize) {
-        log::debug!("Removing event with handle: {}", handle);
         EVENT_ARRAY.with_borrow_mut(|v| {
             v.retain(|e| e.os_handle != handle);
         });
