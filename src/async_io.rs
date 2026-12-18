@@ -70,6 +70,11 @@ impl Executor {
                 }
             }
 
+            // Break if no tasks are left
+            if self.tasks.borrow().len() < 1 {
+                break;
+            }
+
             // Block on OS events
             match platform::event_loop::with_events(platform::wait_for_event) {
                 Ok(Some(event)) => event.continuation(),
