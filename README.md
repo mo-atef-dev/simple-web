@@ -10,11 +10,11 @@
     <br />
     <br />
     <br />
-    <a href="https://github.com/mo-atef-dev/simple_web/blob/master/src/main.rs">View Demo</a>
+    <a href="https://github.com/mo-atef-dev/simple-web/blob/master/src/main.rs">View Demo</a>
     &middot;
-    <a href="https://github.com/mo-atef-dev/simple_web/issues/new?labels=bug&template=bug-report---.md">Report Bug</a>
+    <a href="https://github.com/mo-atef-dev/simple-web/issues/new?labels=bug&template=bug-report---.md">Report Bug</a>
     &middot;
-    <a href="https://github.com/mo-atef-dev/simple_web/issues/new?labels=enhancement&template=feature-request---.md">Request Feature</a>
+    <a href="https://github.com/mo-atef-dev/simple-web/issues/new?labels=enhancement&template=feature-request---.md">Request Feature</a>
   </p>
 </div>
 
@@ -97,7 +97,7 @@ You only need `cargo` installed on a Windows machine to run. You can install `ca
 
 1. Clone the repo
    ```sh
-   git clone https://github.com/mo-atef-dev/simple_web.git
+   git clone https://github.com/mo-atef-dev/simple-web.git
    ```
 2. Run using cargo (currently only on Windows)
    ```sh
@@ -121,6 +121,6 @@ You only need `cargo` installed on a Windows machine to run. You can install `ca
 
 Mohamed Atef - mohamedatef@infynitesoft.com
 
-Project Link: [https://github.com/mo-atef-dev/simple_web](https://github.com/mo-atef-dev/simple_web)
+Project Link: [https://github.com/mo-atef-dev/simple-web](https://github.com/mo-atef-dev/simple-web)
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
