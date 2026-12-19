@@ -30,12 +30,6 @@ fn main() {
 
         log::info!("Server shutting down...");
     });
-    // executer.spawn_task(async move {
-    //     loop {
-    //         let _ = async_io::services::timer::delay(Duration::from_secs(5)).await.expect("Waiting failed!");
-    //         log::info!("5 seconds checkpoint");
-    //     }
-    // });
     executer.run();
 }
 
